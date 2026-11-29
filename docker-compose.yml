@@ -1,0 +1,61 @@
+services:
+  mock-shop:
+    build:
+      context: ./mock-shop
+    container_name: mock-shop
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      AUTO_MUTATE_SEC: "${AUTO_MUTATE_SEC:-0}"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - lab-net
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_HOST: "localhost"
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: "http"
+      N8N_SECURE_COOKIE: "false"
+      N8N_PUBLIC_API_DISABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: "fs,path"
+      GENERIC_TIMEZONE: "Europe/Kyiv"
+      TZ: "Europe/Kyiv"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OPENROUTER_MODEL: "${MODEL:-openrouter/free}"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      mock-shop:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - lab-net
+
+networks:
+  lab-net:
+    name: lab-net
+    driver: bridge
+
+volumes:
+  n8n_data:

@@ -1,0 +1,91 @@
+{
+  "name": "Telegram Bot Controller (Price Monitor)",
+  "nodes": [
+    {
+      "id": "tg-poll",
+      "name": "Poll Every 3 Seconds",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tg-handle",
+      "name": "Poll & Handle Telegram Updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\n\nconst fs = require('fs');\nconst STATE_PATH = '/home/node/.n8n/price_monitor_state.json';\n\nconst DEFAULT_PRODUCTS = [\n  { sku: 'dtz-5244', name: 'Трактор ДТЗ 5244НРХ', price: 385000, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'dtz-404', name: 'Трактор ДТЗ 404', price: 245000, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'filter-oil-01', name: 'Фільтр масляний ДТЗ-01', price: 450, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'hydraulics-pump-7', name: 'Насос гідравлічний НШ-32', price: 3850, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'plow-3x35', name: 'Плуг навісний 3х35', price: 28900, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'battery-190ah', name: 'Акумулятор 190Ah 12V', price: 8400, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n];\n\nfunction createInitialState(seedList) {\n  const products = {};\n  for (const item of seedList || DEFAULT_PRODUCTS) {\n    products[item.sku] = {\n      sku: item.sku,\n      name: item.name,\n      url: 'http://mock-shop:3000/product/' + encodeURIComponent(item.sku),\n      css_selector: '.price',\n      enabled: true,\n      last_price: item.price,\n      in_stock: item.in_stock,\n      updated_at: item.updated_at || new Date().toISOString(),\n      consecutive_errors: 0,\n      last_error: null,\n      last_parse_method: 'seed',\n    };\n  }\n  return {\n    tg_offset: 0,\n    settings: {\n      price_rule: 'any',\n      track_stock: true,\n      notify_errors: true,\n      mode: 'default',\n    },\n    products,\n  };\n}\n\nasync function loadState(helpers) {\n  if (fs.existsSync(STATE_PATH)) {\n    try {\n      const parsed = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));\n      if (parsed && parsed.products && parsed.settings) {\n        return parsed;\n      }\n    } catch (_) {}\n  }\n  let seed = DEFAULT_PRODUCTS;\n  try {\n    if (helpers && helpers.httpRequest) {\n      const data = await helpers.httpRequest({\n        method: 'GET',\n        url: 'http://mock-shop:3000/api/state',\n        json: true,\n        timeout: 3000,\n      });\n      if (Array.isArray(data) && data.length > 0) seed = data;\n    }\n  } catch (_) {}\n  const state = createInitialState(seed);\n  saveState(state);\n  return state;\n}\n\nfunction saveState(state) {\n  const tmp = STATE_PATH + '.tmp';\n  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');\n  fs.renameSync(tmp, STATE_PATH);\n}\n\n\nconst TOKEN = $env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '';\nconst ALLOWED_CHAT = String($env.TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || '');\n\nif (!TOKEN) return [];\n\nconst API = 'https://api.telegram.org/bot' + TOKEN;\nconst helpers = this.helpers;\n\nasync function tg(method, payload) {\n  return helpers.httpRequest({\n    method: 'POST',\n    url: API + '/' + method,\n    body: payload,\n    json: true,\n    timeout: 8000,\n  });\n}\n\nconst RULE_LABELS = {\n  any: 'Любое изменение цены',\n  drop_only: 'Только снижение цены',\n  gte_5: 'Изменение от ±5%',\n  gte_10: 'Изменение от ±10%',\n};\n\nfunction fmtPrice(n) {\n  return String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ' ') + ' грн';\n}\n\nfunction buildMainMenu(state) {\n  const products = Object.values(state.products);\n  const enabledCount = products.filter((p) => p.enabled).length;\n  const text =\n    '🤖 <b>Мониторинг цен — АгроТех</b>\\n\\n' +\n    '• Отслеживается товаров: <b>' + enabledCount + ' / ' + products.length + '</b>\\n' +\n    '• Правило цен: <b>' + (RULE_LABELS[state.settings.price_rule] || state.settings.price_rule) + '</b>\\n' +\n    '• Наличие: <b>' + (state.settings.track_stock ? 'ВКЛ' : 'ВЫКЛ') + '</b> · Ошибки: <b>' + (state.settings.notify_errors ? 'ВКЛ' : 'ВЫКЛ') + '</b>\\n' +\n    '• Режим сайта: <code>' + state.settings.mode + '</code>';\n\n  const keyboard = {\n    inline_keyboard: [\n      [{ text: '📦 Выбор товаров (' + enabledCount + '/' + products.length + ')', callback_data: 'menu:products' }],\n      [{ text: '⚙️ Правила уведомлений', callback_data: 'menu:rules' }],\n      [{ text: '🧪 Режим сайта: ' + state.settings.mode, callback_data: 'menu:mode' }],\n      [\n        { text: '🔄 Проверить сейчас', callback_data: 'action:check' },\n        { text: '📊 Текущие цены', callback_data: 'action:status' },\n      ],\n      [{ text: '🎲 Мутировать цены (стенд)', callback_data: 'action:mutate' }],\n    ],\n  };\n  return { text, reply_markup: keyboard };\n}\n\nfunction buildProductsMenu(state) {\n  const rows = Object.values(state.products).map((p) => [\n    {\n      text: (p.enabled ? '✅ ' : '⬜ ') + p.name + ' (' + fmtPrice(p.last_price) + ')',\n      callback_data: 'toggle:' + p.sku,\n    },\n  ]);\n  rows.push([\n    { text: '✅ Включить все', callback_data: 'all:on' },\n    { text: '⬜ Выключить все', callback_data: 'all:off' },\n  ]);\n  rows.push([{ text: '⬅️ Назад в меню', callback_data: 'menu:main' }]);\n  return {\n    text: '📦 <b>Выберите товары для мониторинга:</b>\\nНажмите на товар, чтобы включить или выключить отслеживание.',\n    reply_markup: { inline_keyboard: rows },\n  };\n}\n\nfunction buildRulesMenu(state) {\n  const r = state.settings.price_rule;\n  const rows = Object.entries(RULE_LABELS).map(([key, label]) => [\n    {\n      text: (r === key ? '🔘 ' : '⚪ ') + label,\n      callback_data: 'rule:' + key,\n    },\n  ]);\n  rows.push([\n    {\n      text: (state.settings.track_stock ? '✅ ' : '⬜ ') + 'Уведомлять о смене наличия',\n      callback_data: 'opt:stock',\n    },\n  ]);\n  rows.push([\n    {\n      text: (state.settings.notify_errors ? '✅ ' : '⬜ ') + 'Алерты об ошибках сайта (503/403)',\n      callback_data: 'opt:errors',\n    },\n  ]);\n  rows.push([{ text: '⬅️ Назад в меню', callback_data: 'menu:main' }]);\n  return {\n    text: '⚙️ <b>Правила уведомлений:</b>\\nВыберите, какие изменения цен и событий присылать.',\n    reply_markup: { inline_keyboard: rows },\n  };\n}\n\nfunction buildModeMenu(state) {\n  const modes = [\n    ['default', 'Чистая вёрстка (.price)'],\n    ['dirty', 'Грязные цены (dirty)'],\n    ['broken_css', 'Сломанный CSS → LLM'],\n    ['error', 'Ошибки 503/403 + задержка'],\n    ['chaos', 'Случайный хаос (chaos)'],\n  ];\n  const rows = modes.map(([m, desc]) => [\n    {\n      text: (state.settings.mode === m ? '🔘 ' : '⚪ ') + m + ' — ' + desc,\n      callback_data: 'mode:' + m,\n    },\n  ]);\n  rows.push([{ text: '⬅️ Назад в меню', callback_data: 'menu:main' }]);\n  return {\n    text: '🧪 <b>Режим тестирования mock-shop:</b>\\nТекущий: <code>' + state.settings.mode + '</code>',\n    reply_markup: { inline_keyboard: rows },\n  };\n}\n\nfunction buildStatusText(state) {\n  const lines = Object.values(state.products).map((p) => {\n    const en = p.enabled ? '✅' : '⬜';\n    const st = p.in_stock ? '🟢' : '🔴';\n    const err = p.consecutive_errors > 0 ? ' · ⚠️ ' + p.last_error : '';\n    return en + ' ' + st + ' <b>' + p.name + '</b>: ' + fmtPrice(p.last_price) + ' <i>(' + p.last_parse_method + ')</i>' + err;\n  });\n  return '📊 <b>Состояние каталога</b> (режим: <code>' + state.settings.mode + '</code>)\\n\\n' + lines.join('\\n');\n}\n\nconst state = await loadState(this.helpers);\nconst offset = (state.tg_offset || 0) > 0 ? state.tg_offset : 0;\n\nlet updatesData;\ntry {\n  updatesData = await helpers.httpRequest({\n    method: 'GET',\n    url: API + '/getUpdates?offset=' + offset + '&limit=20&timeout=0',\n    json: true,\n    timeout: 3500,\n  });\n} catch (_) {\n  return [];\n}\n\nif (!updatesData.ok || !Array.isArray(updatesData.result) || updatesData.result.length === 0) {\n  return [];\n}\n\nlet maxUpdateId = offset - 1;\nlet triggerCheck = false;\n\n// Advance offset immediately so retries never double-handle\nfor (const upd of updatesData.result) {\n  if (upd.update_id > maxUpdateId) maxUpdateId = upd.update_id;\n}\nstate.tg_offset = maxUpdateId + 1;\nsaveState(state);\n\nfor (const upd of updatesData.result) {\n  if (upd.message) {\n    const chatId = String(upd.message.chat.id);\n    if (ALLOWED_CHAT && chatId !== ALLOWED_CHAT) continue;\n    const text = (upd.message.text || '').trim();\n\n    if (text.startsWith('/start') || text.startsWith('/menu')) {\n      const m = buildMainMenu(state);\n      await tg('sendMessage', { chat_id: chatId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n    } else if (text.startsWith('/check')) {\n      await tg('sendMessage', { chat_id: chatId, text: '🔄 Запускаю проверку цен...' });\n      triggerCheck = true;\n    } else if (text.startsWith('/status')) {\n      await tg('sendMessage', {\n        chat_id: chatId,\n        text: buildStatusText(state),\n        parse_mode: 'HTML',\n        reply_markup: { inline_keyboard: [[{ text: '📋 Меню', callback_data: 'menu:main' }]] },\n      });\n    } else {\n      const m = buildMainMenu(state);\n      await tg('sendMessage', { chat_id: chatId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n    }\n  } else if (upd.callback_query) {\n    const cq = upd.callback_query;\n    const chatId = String(cq.message?.chat?.id || '');\n    const msgId = cq.message?.message_id;\n    if (ALLOWED_CHAT && chatId !== ALLOWED_CHAT) continue;\n    const data = cq.data || '';\n\n    if (data === 'menu:main') {\n      const m = buildMainMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data === 'menu:products') {\n      const m = buildProductsMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data.startsWith('toggle:')) {\n      const sku = data.slice('toggle:'.length);\n      if (state.products[sku]) {\n        state.products[sku].enabled = !state.products[sku].enabled;\n        saveState(state);\n      }\n      const m = buildProductsMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Обновлено' });\n    } else if (data === 'all:on' || data === 'all:off') {\n      const val = data === 'all:on';\n      for (const p of Object.values(state.products)) p.enabled = val;\n      saveState(state);\n      const m = buildProductsMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: val ? 'Все включены' : 'Все выключены' });\n    } else if (data === 'menu:rules') {\n      const m = buildRulesMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data.startsWith('rule:')) {\n      const rule = data.slice('rule:'.length);\n      if (RULE_LABELS[rule]) {\n        state.settings.price_rule = rule;\n        saveState(state);\n      }\n      const m = buildRulesMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Правило сохранено' });\n    } else if (data === 'opt:stock') {\n      state.settings.track_stock = !state.settings.track_stock;\n      saveState(state);\n      const m = buildRulesMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data === 'opt:errors') {\n      state.settings.notify_errors = !state.settings.notify_errors;\n      saveState(state);\n      const m = buildRulesMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data === 'menu:mode') {\n      const m = buildModeMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data.startsWith('mode:')) {\n      state.settings.mode = data.slice('mode:'.length);\n      saveState(state);\n      const m = buildModeMenu(state);\n      await tg('editMessageText', { chat_id: chatId, message_id: msgId, text: m.text, parse_mode: 'HTML', reply_markup: m.reply_markup });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Режим: ' + state.settings.mode });\n    } else if (data === 'action:status') {\n      await tg('sendMessage', {\n        chat_id: chatId,\n        text: buildStatusText(state),\n        parse_mode: 'HTML',\n        reply_markup: { inline_keyboard: [[{ text: '📋 Меню', callback_data: 'menu:main' }]] },\n      });\n      await tg('answerCallbackQuery', { callback_query_id: cq.id });\n    } else if (data === 'action:check') {\n      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Запускаю проверку...' });\n      triggerCheck = true;\n    } else if (data === 'action:mutate') {\n      await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Мутирую цены...' });\n      try {\n        const mData = await helpers.httpRequest({\n          method: 'POST',\n          url: 'http://mock-shop:3000/mutate',\n          json: true,\n          timeout: 5000,\n        });\n        const lines = (mData.changes || []).map((c) => {\n          const diff = c.after.price - c.before.price;\n          const sign = diff > 0 ? '+' : '';\n          const st = c.before.in_stock !== c.after.in_stock ? (c.after.in_stock ? ' · 🟢 в наличии' : ' · 🔴 нет в наличии') : '';\n          return '• <code>' + c.sku + '</code>: ' + c.before.price + ' → <b>' + c.after.price + ' грн</b> (' + sign + diff + ')' + st;\n        });\n        await tg('sendMessage', {\n          chat_id: chatId,\n          text: '🎲 <b>Цены на mock-shop изменены:</b>\\n\\n' + lines.join('\\n') + '\\n\\nНажмите «🔄 Проверить сейчас» или подождите автопроверку (до 1 мин).',\n          parse_mode: 'HTML',\n          reply_markup: { inline_keyboard: [[{ text: '🔄 Проверить сейчас', callback_data: 'action:check' }]] },\n        });\n      } catch (e) {\n        await tg('sendMessage', { chat_id: chatId, text: '❌ Не удалось вызвать /mutate: ' + e.message });\n      }\n    }\n  }\n}\n\nif (triggerCheck) {\n  return [{ json: { trigger_check: true, manual: true, mode: state.settings.mode } }];\n}\nreturn [];\n"
+      }
+    },
+    {
+      "id": "tg-trigger-monitor",
+      "name": "Trigger Price Monitor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/price-monitor-run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ manual: true, mode: $json.mode }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Poll Every 3 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Poll & Handle Telegram Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll & Handle Telegram Updates": {
+      "main": [
+        [
+          {
+            "node": "Trigger Price Monitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "timezone": "Europe/Kyiv"
+  }
+}

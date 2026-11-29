@@ -1,0 +1,7 @@
+sku,name,url,css_selector,last_price,in_stock,updated_at
+dtz-5244,Трактор ДТЗ 5244НРХ,http://mock-shop:3000/product/dtz-5244,.price,385000,true,2026-01-15T10:00:00.000Z
+dtz-404,Трактор ДТЗ 404,http://mock-shop:3000/product/dtz-404,.price,245000,true,2026-01-15T10:00:00.000Z
+filter-oil-01,Фільтр масляний ДТЗ-01,http://mock-shop:3000/product/filter-oil-01,.price,450,true,2026-01-15T10:00:00.000Z
+hydraulics-pump-7,Насос гідравлічний НШ-32,http://mock-shop:3000/product/hydraulics-pump-7,.price,3850,true,2026-01-15T10:00:00.000Z
+plow-3x35,Плуг навісний 3х35,http://mock-shop:3000/product/plow-3x35,.price,28900,true,2026-01-15T10:00:00.000Z
+battery-190ah,Акумулятор 190Ah 12V,http://mock-shop:3000/product/battery-190ah,.price,8400,true,2026-01-15T10:00:00.000Z

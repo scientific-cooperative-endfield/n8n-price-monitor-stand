@@ -1,0 +1,430 @@
+{
+  "name": "Price Monitor (Auto & Manual)",
+  "nodes": [
+    {
+      "id": "pm-schedule",
+      "name": "Every 1 Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "pm-webhook",
+      "name": "Manual Check Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        180
+      ],
+      "webhookId": "price-monitor-run",
+      "parameters": {
+        "path": "price-monitor-run",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "pm-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        360
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "pm-load",
+      "name": "Load Enabled Products",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\n\nconst fs = require('fs');\nconst STATE_PATH = '/home/node/.n8n/price_monitor_state.json';\n\nconst DEFAULT_PRODUCTS = [\n  { sku: 'dtz-5244', name: 'Трактор ДТЗ 5244НРХ', price: 385000, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'dtz-404', name: 'Трактор ДТЗ 404', price: 245000, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'filter-oil-01', name: 'Фільтр масляний ДТЗ-01', price: 450, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'hydraulics-pump-7', name: 'Насос гідравлічний НШ-32', price: 3850, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'plow-3x35', name: 'Плуг навісний 3х35', price: 28900, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'battery-190ah', name: 'Акумулятор 190Ah 12V', price: 8400, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n];\n\nfunction createInitialState(seedList) {\n  const products = {};\n  for (const item of seedList || DEFAULT_PRODUCTS) {\n    products[item.sku] = {\n      sku: item.sku,\n      name: item.name,\n      url: 'http://mock-shop:3000/product/' + encodeURIComponent(item.sku),\n      css_selector: '.price',\n      enabled: true,\n      last_price: item.price,\n      in_stock: item.in_stock,\n      updated_at: item.updated_at || new Date().toISOString(),\n      consecutive_errors: 0,\n      last_error: null,\n      last_parse_method: 'seed',\n    };\n  }\n  return {\n    tg_offset: 0,\n    settings: {\n      price_rule: 'any',\n      track_stock: true,\n      notify_errors: true,\n      mode: 'default',\n    },\n    products,\n  };\n}\n\nasync function loadState(helpers) {\n  if (fs.existsSync(STATE_PATH)) {\n    try {\n      const parsed = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));\n      if (parsed && parsed.products && parsed.settings) {\n        return parsed;\n      }\n    } catch (_) {}\n  }\n  let seed = DEFAULT_PRODUCTS;\n  try {\n    if (helpers && helpers.httpRequest) {\n      const data = await helpers.httpRequest({\n        method: 'GET',\n        url: 'http://mock-shop:3000/api/state',\n        json: true,\n        timeout: 3000,\n      });\n      if (Array.isArray(data) && data.length > 0) seed = data;\n    }\n  } catch (_) {}\n  const state = createInitialState(seed);\n  saveState(state);\n  return state;\n}\n\nfunction saveState(state) {\n  const tmp = STATE_PATH + '.tmp';\n  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');\n  fs.renameSync(tmp, STATE_PATH);\n}\n\n\nconst state = await loadState(this.helpers);\nconst triggerData = $input.first()?.json || {};\nconst body = triggerData.body || triggerData || {};\nconst isManual = Boolean(body.manual || triggerData.manual);\nconst mode = body.mode || state.settings.mode || 'default';\n\nconst enabledProducts = Object.values(state.products).filter((p) => p.enabled);\n\nif (enabledProducts.length === 0) {\n  if (isManual) {\n    return [{\n      json: {\n        skip_fetch: true,\n        manual: true,\n        mode,\n        sku: '__none__',\n        fetch_url: 'http://mock-shop:3000/health',\n      },\n    }];\n  }\n  return [];\n}\n\nreturn enabledProducts.map((p) => ({\n  json: {\n    skip_fetch: false,\n    manual: isManual,\n    mode,\n    sku: p.sku,\n    name: p.name,\n    base_url: p.url,\n    fetch_url: mode && mode !== 'default' ? p.url + '?mode=' + encodeURIComponent(mode) : p.url,\n    prev_price: p.last_price,\n    prev_in_stock: p.in_stock,\n    consecutive_errors: p.consecutive_errors || 0,\n  },\n}));\n"
+      }
+    },
+    {
+      "id": "pm-fetch",
+      "name": "Fetch Product Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        180
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 800,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fetch_url }}",
+        "options": {
+          "timeout": 6000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "pm-parse",
+      "name": "Parse HTML (CSS + Dirty)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst reqItems = $('Load Enabled Products').all();\nconst resItems = $input.all();\n\nfunction decodeEntities(str) {\n  return String(str || '')\n    .replace(/&nbsp;/g, ' ')\n    .replace(/&#160;/g, ' ')\n    .replace(/&amp;/g, '&')\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\");\n}\n\nfunction stripTags(html) {\n  return decodeEntities(\n    String(html || '')\n      .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n      .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n      .replace(/<svg[\\s\\S]*?<\\/svg>/gi, ' ')\n      .replace(/<header[\\s\\S]*?<\\/header>/gi, ' ')\n      .replace(/<footer[\\s\\S]*?<\\/footer>/gi, ' ')\n      .replace(/<nav[\\s\\S]*?<\\/nav>/gi, ' ')\n      .replace(/<[^>]+>/g, ' ')\n      .replace(/\\s+/g, ' ')\n      .trim()\n  );\n}\n\nfunction parsePriceValue(text) {\n  const clean = decodeEntities(text).trim();\n  if (/немає|відсутн|очікується|out of stock/i.test(clean)) {\n    return { price: null, outOfStockHint: true };\n  }\n  const normalized = clean.replace(/[\\u00A0\\s]+/g, '');\n  const match = normalized.match(/(\\d+(?:[.,]\\d{1,2})?)/);\n  if (!match) return { price: null, outOfStockHint: false };\n  const num = Number(match[1].replace(',', '.'));\n  if (!Number.isFinite(num) || num <= 0) return { price: null, outOfStockHint: false };\n  return { price: Math.floor(num), outOfStockHint: false };\n}\n\nfunction parseStockValue(text, fallback) {\n  const clean = decodeEntities(text).trim();\n  if (!clean) return fallback;\n  if (/немає|відсутн|очікується|не в наявності|out of stock/i.test(clean)) return false;\n  if (/наявност|на складі|готов|✓|in stock/i.test(clean)) return true;\n  return fallback;\n}\n\nconst out = [];\n\nfor (let i = 0; i < resItems.length; i++) {\n  const req = reqItems[i]?.json || {};\n  const res = resItems[i]?.json || {};\n\n  if (req.skip_fetch) {\n    out.push({ json: { ...req, ok: true, needs_llm: false, skipped: true } });\n    continue;\n  }\n\n  const statusCode = Number(res.statusCode || (res.error ? 0 : 200));\n  const body = typeof res.body === 'string' ? res.body : (typeof res.data === 'string' ? res.data : '');\n\n  if (res.error || statusCode !== 200 || !body) {\n    const errText = res.error?.message || ('HTTP ' + (statusCode || 'NETWORK_ERROR'));\n    out.push({\n      json: {\n        ...req,\n        ok: false,\n        needs_llm: false,\n        http_status: statusCode,\n        error_message: errText,\n        parse_method: 'error',\n      },\n    });\n    continue;\n  }\n\n  const priceMatch = body.match(/<[^>]*class=[\"'][^\"']*\\bprice\\b[^\"']*[\"'][^>]*>([\\s\\S]*?)<\\/[^>]+>/i);\n  const stockMatch = body.match(/<[^>]*class=[\"'][^\"']*\\bstock-status\\b[^\"']*[\"'][^>]*>([\\s\\S]*?)<\\/[^>]+>/i);\n\n  if (priceMatch) {\n    const rawPrice = stripTags(priceMatch[1]);\n    const rawStock = stockMatch ? stripTags(stockMatch[1]) : '';\n    const parsedPrice = parsePriceValue(rawPrice);\n    const inStock = parsedPrice.outOfStockHint\n      ? false\n      : parseStockValue(rawStock, req.prev_in_stock);\n\n    if (parsedPrice.price !== null || parsedPrice.outOfStockHint) {\n      out.push({\n        json: {\n          ...req,\n          ok: true,\n          needs_llm: false,\n          css_broken: false,\n          http_status: 200,\n          parsed_price: parsedPrice.price,\n          parsed_in_stock: inStock,\n          parse_method: 'css',\n          raw_price: rawPrice,\n        },\n      });\n      continue;\n    }\n  }\n\n  // CSS selector missing (broken_css) or unparseable -> trigger LLM fallback\n  const articleMatch = body.match(/<article[\\s\\S]*?<\\/article>/i);\n  const snippet = stripTags(articleMatch ? articleMatch[0] : body).slice(0, 1200);\n\n  out.push({\n    json: {\n      ...req,\n      ok: true,\n      needs_llm: true,\n      css_broken: true,\n      http_status: 200,\n      page_snippet: snippet,\n      llm_prompt:\n        'Extract product price (integer UAH, or null if out of stock / not shown) and in_stock (boolean) from this Ukrainian e-commerce product text. ' +\n        'Reply ONLY with valid JSON: {\"price\": 12345, \"in_stock\": true}. Text: ' + snippet,\n    },\n  });\n}\n\nreturn out;\n"
+      }
+    },
+    {
+      "id": "pm-if-llm",
+      "name": "Needs LLM Fallback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-llm",
+              "leftValue": "={{ $json.needs_llm }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "pm-llm",
+      "name": "OpenRouter LLM Fallback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        60
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ \"Bearer \" + $env.OPENROUTER_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OPENROUTER_MODEL || \"openrouter/free\", max_tokens: 1024, temperature: 0, messages: [{ role: \"user\", content: $json.llm_prompt }] }) }}",
+        "options": {
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "pm-llm-parse",
+      "name": "Parse LLM + Heuristic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        60
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\nconst reqItems = $('Needs LLM Fallback?').all();\nconst llmItems = $input.all();\n\nfunction heuristicExtract(snippet, prevStock) {\n  const text = String(snippet || '');\n  const outHint = /немає в наявності|тимчасово відсутній|очікується поставка/i.test(text);\n  const inHint = /в наявності|на складі|є в наявності/i.test(text);\n  const inStock = outHint ? false : (inHint ? true : prevStock);\n\n  const m = text.match(/(\\d[\\d\\s\\u00A0]{0,12}(?:[.,]\\d{1,2})?)\\s*(?:грн|uah|₴)/i);\n  let price = null;\n  if (m) {\n    const num = Number(m[1].replace(/[\\s\\u00A0]+/g, '').replace(',', '.'));\n    if (Number.isFinite(num) && num > 0) price = Math.floor(num);\n  }\n  return { price, inStock };\n}\n\nconst out = [];\n\nfor (let i = 0; i < llmItems.length; i++) {\n  const req = reqItems[i]?.json || {};\n  const res = llmItems[i]?.json || {};\n\n  let price = null;\n  let inStock = req.prev_in_stock;\n  let method = 'llm';\n  let llmOk = false;\n\n  try {\n    const content = res?.choices?.[0]?.message?.content || '';\n    const jsonMatch = String(content).match(/\\{[\\s\\S]*?\\}/);\n    if (jsonMatch) {\n      const parsed = JSON.parse(jsonMatch[0]);\n      if (parsed && (typeof parsed.price === 'number' || parsed.price === null)) {\n        price = typeof parsed.price === 'number' && parsed.price > 0 ? Math.floor(parsed.price) : null;\n        if (typeof parsed.in_stock === 'boolean') inStock = parsed.in_stock;\n        llmOk = price !== null || inStock === false;\n      }\n    }\n  } catch (_) {}\n\n  if (!llmOk) {\n    const h = heuristicExtract(req.page_snippet, req.prev_in_stock);\n    price = h.price;\n    inStock = h.inStock;\n    method = 'heuristic';\n  }\n\n  if (price === null && inStock === true) {\n    out.push({\n      json: {\n        ...req,\n        ok: false,\n        needs_llm: false,\n        error_message: 'Не удалось извлечь цену (CSS сломан, LLM и эвристика не нашли цену)',\n        parse_method: 'parse_failed',\n      },\n    });\n  } else {\n    out.push({\n      json: {\n        ...req,\n        ok: true,\n        needs_llm: false,\n        css_broken: true,\n        parsed_price: price,\n        parsed_in_stock: inStock,\n        parse_method: method,\n      },\n    });\n  }\n}\n\nreturn out;\n"
+      }
+    },
+    {
+      "id": "pm-merge",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1720,
+        180
+      ],
+      "parameters": {
+        "mode": "append"
+      }
+    },
+    {
+      "id": "pm-diff",
+      "name": "Diff, Save State & Build Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "\n\nconst fs = require('fs');\nconst STATE_PATH = '/home/node/.n8n/price_monitor_state.json';\n\nconst DEFAULT_PRODUCTS = [\n  { sku: 'dtz-5244', name: 'Трактор ДТЗ 5244НРХ', price: 385000, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'dtz-404', name: 'Трактор ДТЗ 404', price: 245000, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'filter-oil-01', name: 'Фільтр масляний ДТЗ-01', price: 450, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'hydraulics-pump-7', name: 'Насос гідравлічний НШ-32', price: 3850, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'plow-3x35', name: 'Плуг навісний 3х35', price: 28900, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n  { sku: 'battery-190ah', name: 'Акумулятор 190Ah 12V', price: 8400, in_stock: true, updated_at: '2026-01-15T10:00:00.000Z' },\n];\n\nfunction createInitialState(seedList) {\n  const products = {};\n  for (const item of seedList || DEFAULT_PRODUCTS) {\n    products[item.sku] = {\n      sku: item.sku,\n      name: item.name,\n      url: 'http://mock-shop:3000/product/' + encodeURIComponent(item.sku),\n      css_selector: '.price',\n      enabled: true,\n      last_price: item.price,\n      in_stock: item.in_stock,\n      updated_at: item.updated_at || new Date().toISOString(),\n      consecutive_errors: 0,\n      last_error: null,\n      last_parse_method: 'seed',\n    };\n  }\n  return {\n    tg_offset: 0,\n    settings: {\n      price_rule: 'any',\n      track_stock: true,\n      notify_errors: true,\n      mode: 'default',\n    },\n    products,\n  };\n}\n\nasync function loadState(helpers) {\n  if (fs.existsSync(STATE_PATH)) {\n    try {\n      const parsed = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));\n      if (parsed && parsed.products && parsed.settings) {\n        return parsed;\n      }\n    } catch (_) {}\n  }\n  let seed = DEFAULT_PRODUCTS;\n  try {\n    if (helpers && helpers.httpRequest) {\n      const data = await helpers.httpRequest({\n        method: 'GET',\n        url: 'http://mock-shop:3000/api/state',\n        json: true,\n        timeout: 3000,\n      });\n      if (Array.isArray(data) && data.length > 0) seed = data;\n    }\n  } catch (_) {}\n  const state = createInitialState(seed);\n  saveState(state);\n  return state;\n}\n\nfunction saveState(state) {\n  const tmp = STATE_PATH + '.tmp';\n  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');\n  fs.renameSync(tmp, STATE_PATH);\n}\n\n\nconst state = await loadState(this.helpers);\nconst items = $input.all().map((i) => i.json);\nif (items.length === 0) return [];\n\nconst isManual = items.some((i) => i.manual);\nconst skippedAll = items.every((i) => i.skipped);\nconst mode = items[0]?.mode || state.settings.mode || 'default';\nconst now = new Date().toISOString();\n\nif (skippedAll) {\n  return [{\n    json: {\n      should_notify: true,\n      chat_id: String($env.TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || ''),\n      text: 'ℹ️ Нет выбранных товаров для проверки. Включите нужные позиции в меню «📦 Выбор товаров».',\n    },\n  }];\n}\n\nfunction matchesPriceRule(rule, oldPrice, newPrice) {\n  if (oldPrice === newPrice) return false;\n  if (!oldPrice || oldPrice <= 0) return true;\n  const pct = ((newPrice - oldPrice) / oldPrice) * 100;\n  if (rule === 'drop_only') return newPrice < oldPrice;\n  if (rule === 'gte_5') return Math.abs(pct) >= 5;\n  if (rule === 'gte_10') return Math.abs(pct) >= 10;\n  return true; // 'any'\n}\n\nfunction fmtPrice(n) {\n  return String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ' ') + ' грн';\n}\n\nconst changeLines = [];\nconst alertLines = [];\nconst recoveryLines = [];\nconst summaryLines = [];\n\nfor (const item of items) {\n  if (item.skipped) continue;\n  const prod = state.products[item.sku];\n  if (!prod) continue;\n\n  if (!item.ok) {\n    prod.consecutive_errors = (prod.consecutive_errors || 0) + 1;\n    prod.last_error = item.error_message || 'Unknown error';\n    prod.last_parse_method = item.parse_method || 'error';\n\n    const shouldAlertErr =\n      state.settings.notify_errors &&\n      (isManual || prod.consecutive_errors === 1 || prod.consecutive_errors % 3 === 0);\n\n    if (shouldAlertErr) {\n      alertLines.push(\n        '🚨 <b>' + prod.name + '</b> (<code>' + prod.sku + '</code>)\\n' +\n        '   Ошибка: <code>' + prod.last_error + '</code> (подряд: ' + prod.consecutive_errors + ')\\n' +\n        '   Последняя цена сохранена: <b>' + fmtPrice(prod.last_price) + '</b>'\n      );\n    }\n    summaryLines.push('🔴 ' + prod.name + ' — ошибка (' + prod.last_error + ')');\n    continue;\n  }\n\n  // Recovered from previous error\n  if ((prod.consecutive_errors || 0) > 0) {\n    recoveryLines.push('✅ <b>' + prod.name + '</b> — сайт снова доступен');\n    prod.consecutive_errors = 0;\n    prod.last_error = null;\n  }\n\n  const oldPrice = prod.last_price;\n  const oldStock = prod.in_stock;\n  const newPrice = item.parsed_price !== null && item.parsed_price !== undefined ? item.parsed_price : oldPrice;\n  const newStock = typeof item.parsed_in_stock === 'boolean' ? item.parsed_in_stock : oldStock;\n\n  const priceChanged = matchesPriceRule(state.settings.price_rule, oldPrice, newPrice);\n  const stockChanged = state.settings.track_stock && oldStock !== newStock;\n\n  prod.last_price = newPrice;\n  prod.in_stock = newStock;\n  prod.updated_at = now;\n  prod.last_parse_method = item.parse_method || 'css';\n\n  const methodTag =\n    item.parse_method === 'llm'\n      ? ' 🤖 <i>(вёрстка сломана → LLM)</i>'\n      : item.parse_method === 'heuristic'\n        ? ' 🧩 <i>(вёрстка сломана → резервный парсер)</i>'\n        : '';\n\n  if (priceChanged || stockChanged) {\n    const parts = [];\n    if (oldPrice !== newPrice) {\n      const diff = newPrice - oldPrice;\n      const pct = oldPrice > 0 ? ((diff / oldPrice) * 100).toFixed(1) : '0.0';\n      const arrow = diff < 0 ? '📉' : '📈';\n      const sign = diff > 0 ? '+' : '';\n      parts.push(\n        arrow + ' Цена: <s>' + fmtPrice(oldPrice) + '</s> → <b>' + fmtPrice(newPrice) + '</b> (' + sign + pct + '%)'\n      );\n    }\n    if (oldStock !== newStock) {\n      parts.push(\n        newStock ? '🟢 Наличие: <b>снова в наличии</b>' : '🔴 Наличие: <b>нет в наличии</b>'\n      );\n    }\n    changeLines.push(\n      '• <b>' + prod.name + '</b> (<code>' + prod.sku + '</code>)' + methodTag + '\\n   ' + parts.join('\\n   ')\n    );\n  } else if (item.css_broken && state.settings.notify_errors && isManual) {\n    alertLines.push(\n      '⚠️ <b>' + prod.name + '</b> — CSS-селектор <code>.price</code> не найден, цена считана через ' +\n      (item.parse_method === 'llm' ? 'LLM (OpenRouter)' : 'резервный парсер') + ': <b>' + fmtPrice(newPrice) + '</b>'\n    );\n  }\n\n  const stockEmoji = newStock ? '🟢' : '🔴';\n  summaryLines.push(stockEmoji + ' ' + prod.name + ': <b>' + fmtPrice(newPrice) + '</b>' + methodTag);\n}\n\nsaveState(state);\n\nconst sections = [];\nif (changeLines.length > 0) {\n  sections.push('🔔 <b>Изменения цен / наличия</b>\\n\\n' + changeLines.join('\\n\\n'));\n}\nif (alertLines.length > 0) {\n  sections.push('⚠️ <b>Проблемы на сайте</b>\\n\\n' + alertLines.join('\\n\\n'));\n}\nif (recoveryLines.length > 0) {\n  sections.push(recoveryLines.join('\\n'));\n}\n\nif (sections.length === 0 && isManual) {\n  sections.push(\n    '✅ <b>Проверка завершена</b> (режим: <code>' + mode + '</code>)\\nИзменений по текущим правилам нет.\\n\\n' +\n    summaryLines.join('\\n')\n  );\n}\n\nif (sections.length === 0) {\n  return [{ json: { should_notify: false } }];\n}\n\nreturn [{\n  json: {\n    should_notify: true,\n    chat_id: String($env.TELEGRAM_CHAT_ID || process.env.TELEGRAM_CHAT_ID || ''),\n    text: sections.join('\\n\\n──────────\\n\\n'),\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "pm-if-notify",
+      "name": "Should Notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-notify",
+              "leftValue": "={{ $json.should_notify }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "pm-tg-send",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ \"https://api.telegram.org/bot\" + $env.TELEGRAM_BOT_TOKEN + \"/sendMessage\" }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.chat_id, text: $json.text, parse_mode: \"HTML\", disable_web_page_preview: true }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 1 Minute": {
+      "main": [
+        [
+          {
+            "node": "Load Enabled Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Check Webhook": {
+      "main": [
+        [
+          {
+            "node": "Load Enabled Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Enabled Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Enabled Products": {
+      "main": [
+        [
+          {
+            "node": "Fetch Product Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Product Page": {
+      "main": [
+        [
+          {
+            "node": "Parse HTML (CSS + Dirty)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse HTML (CSS + Dirty)": {
+      "main": [
+        [
+          {
+            "node": "Needs LLM Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs LLM Fallback?": {
+      "main": [
+        [
+          {
+            "node": "OpenRouter LLM Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "OpenRouter LLM Fallback": {
+      "main": [
+        [
+          {
+            "node": "Parse LLM + Heuristic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LLM + Heuristic": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          {
+            "node": "Diff, Save State & Build Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Diff, Save State & Build Alerts": {
+      "main": [
+        [
+          {
+            "node": "Should Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Notify?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "timezone": "Europe/Kyiv"
+  }
+}
